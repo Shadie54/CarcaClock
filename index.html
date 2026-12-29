@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="sk">
+<head>
+<meta charset="utf-8">
+<title>Hodiny pre Carcassonne</title>
+<meta name="claude:search" content="Šachové hodiny pre 2 až 8 hráčov pri stolových hrách ako Carcassonne. Hráči si nastavia mená, farby, natočenie a režim času a ťuknutím odovzdávajú ťah. Stredný pás obrazovky, ktorý nereaguje na dotyk, sa dá vynechať.">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<style>
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;overflow:hidden;background:#000;color:#f2f2f2;font:17px/1.35 -apple-system,system-ui,sans-serif;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none;touch-action:manipulation}
+button,input,select{font:inherit;color:inherit}
+button{background:#333;border:0;border-radius:10px;min-height:44px;min-width:44px;padding:6px 14px;cursor:pointer}
+button.pri{background:#2e7d4f}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+.reg{position:fixed;display:flex;gap:6px;padding:4px;overflow:hidden}
+.tiles{flex:1;display:flex;gap:6px;min-width:0;min-height:0}
+.tile{flex:1;position:relative;border-radius:16px;overflow:hidden;min-width:0;min-height:0;opacity:.42;cursor:pointer}
+.tile.on{opacity:1;box-shadow:inset 0 0 0 8px #fff}
+.tile.over .time{animation:blink 1s steps(2) infinite}
+@keyframes blink{50%{opacity:.25}}
+.in{position:absolute;left:50%;top:50%;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;white-space:nowrap}
+.time{font-weight:700;font-variant-numeric:tabular-nums;line-height:1.05}
+.bar{display:flex;gap:6px;justify-content:center;align-items:center;flex-wrap:wrap;flex:none}
+.bar span{padding:0 6px;color:#bbb}
+.sheet{position:fixed;background:#181818;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:14px;z-index:5}
+.sheet h1{font-size:21px;margin-bottom:8px}
+.sheet h2{font-size:15px;color:#aaa;margin:16px 0 6px}
+.row{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px}
+.sheet input[type=text]{flex:1;min-width:90px;background:#2a2a2a;border:0;border-radius:10px;padding:10px;-webkit-user-select:text;user-select:text}
+.sheet input[type=color]{width:48px;height:44px;border:0;background:none}
+.sw{box-shadow:inset 0 0 0 1px #777;width:44px;border:3px solid transparent}.sw.sel,.opt.sel{border:3px solid #fff}
+.opt{border:3px solid transparent}
+.pl{background:#222;border-radius:12px;padding:8px;margin-bottom:8px}
+.val{min-width:76px;text-align:center;font-variant-numeric:tabular-nums}
+.lab{flex:1;min-width:110px}
+#cal{position:fixed;inset:0;z-index:8;touch-action:none;background:#101010}
+#calp{position:fixed;left:8px;top:8px;z-index:9;background:#222d;border-radius:14px;padding:10px;width:330px;max-height:300px;overflow-y:auto;font-size:15px}
+#dead{position:fixed;z-index:10;pointer-events:none;background:repeating-linear-gradient(45deg,#d33a 0 8px,#3008 8px 16px)}
+</style>
+<div id="app"></div>
+<script>
+const KEY='carc-hodiny-v1';
+const COLORS=['#c62828','#1565c0','#2e7d32','#f9a825','#212121','#f06ba8','#757575','#6a1b9a'];
+const NAMES=['Červený','Modrý','Zelený','Žltý','Čierny','Ružový','Sivý','Fialový'];
+const def={
+  n:3,
+  players:NAMES.map((name,i)=>({name,color:COLORS[i],rot:0})),
+  mode:'bank',minutes:15,inc:0,turnSec:90,tiles:71,sound:true,anyTap:true,
+  band:{dir:'v',land:true,c:.5,w:130},calibrated:false
+};
+let cfg=structuredClone(def),game=null;
+try{const s=JSON.parse(localStorage.getItem(KEY));if(s){cfg={...cfg,...s.cfg};game=s.game}}catch(e){}
+cfg.players=def.players.map((d,i)=>cfg.players[i]||d);
+cfg.players.forEach(p=>{if(p.color==='#ad1457')p.color=COLORS[5]});
+if(game)game.paused=true;
+let view=cfg.calibrated?(game?'game':'setup'):'cal';
+let last=Date.now(),armed=0,els=[],audio=null,lock=null;
+const app=document.getElementById('app');
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify({cfg,game}))}catch(e){}};
+function h(tag,props={},...kids){
+  const e=document.createElement(tag);
+  for(const[k,v]of Object.entries(props)){if(k==='style')e.style.cssText=v;else e[k]=v}
+  e.append(...kids.filter(k=>k!=null&&k!==false));return e;
+}
+const btn=(text,fn,cls='')=>h('button',{type:'button',textContent:text,className:cls,onclick:fn});
+
+/* rozdelenie obrazovky na dve časti mimo mŕtveho pásu */
+function geo(){
+  const W=innerWidth,H=innerHeight,b=cfg.band;
+  const dir=(W>H)===b.land?b.dir:(b.dir==='v'?'h':'v');
+  const L=dir==='v'?W:H;
+  const from=Math.max(0,Math.round(L*b.c-b.w/2)),to=Math.min(L,from+b.w);
+  const A=dir==='v'?{x:0,y:0,w:from,h:H}:{x:0,y:0,w:W,h:from};
+  const B=dir==='v'?{x:to,y:0,w:W-to,h:H}:{x:0,y:to,w:W,h:H-to};
+  const D=dir==='v'?{x:from,y:0,w:to-from,h:H}:{x:0,y:from,w:W,h:to-from};
+  return{dir,A,B,D};
+}
+const css=r=>`left:${r.x}px;top:${r.y}px;width:${r.w}px;height:${r.h}px`;
+
+function render(){
+  app.innerHTML='';els=[];
+  if(view==='cal')return renderCal();
+  if(view==='setup')return renderSetup();
+  renderGame();
+}
+
+/* ---------- hra ---------- */
+function newGame(){
+  const bank=cfg.mode==='bank'?cfg.minutes*60000:cfg.mode==='turn'?cfg.turnSec*1000:0;
+  game={t:Array(cfg.n).fill(bank),a:0,paused:true,turns:0,hist:[],beeped:[]};
+  view='game';save();render();
+}
+function pass(i){
+  if(game.paused){game.a=i;save();render();return}
+  if(!cfg.anyTap&&i!==game.a)return;
+  tick();
+  game.hist.push({t:[...game.t],a:game.a,turns:game.turns});
+  if(game.hist.length>30)game.hist.shift();
+  if(cfg.mode==='bank')game.t[game.a]+=cfg.inc*1000;
+  game.a=(game.a+1)%cfg.n;
+  if(cfg.mode==='turn'){game.t[game.a]=cfg.turnSec*1000;game.beeped[game.a]=false}
+  game.turns++;beep(660,.07);save();paint();
+}
+function undo(){
+  const s=game.hist.pop();if(!s)return;
+  Object.assign(game,{t:s.t,a:s.a,turns:s.turns,paused:true,beeped:[]});save();render();
+}
+function togglePause(){
+  tick();game.paused=!game.paused;last=Date.now();
+  if(!game.paused){unlockAudio();wake()}
+  save();render();
+}
+function renderGame(){
+  const g=geo(),v=g.dir==='v';
+  const ids=[...Array(cfg.n).keys()],na=Math.ceil(cfg.n/2);
+  let a=ids.slice(0,na),b=ids.slice(na);
+  if(v)a.reverse();else b.reverse();
+  const bar=h('div',{className:'bar'},
+    btn(game.paused?'▶ Štart':'❚❚ Pauza',togglePause,game.paused?'pri':''),
+    btn('↶ Späť',undo),
+    btn('⚙︎ Menu',()=>{tick();game.paused=true;view='setup';save();render()}),
+    h('span',{id:'info'}));
+  const region=(r,list,withBar)=>{
+    const tiles=h('div',{className:'tiles',style:`flex-direction:${v?'column':'row'}`});
+    for(const i of list){
+      const p=cfg.players[i];
+      const time=h('div',{className:'time'}),sub=h('div');
+      const inner=h('div',{className:'in'},h('div',{textContent:p.name,style:'font-size:1.5em;font-weight:600'}),time,sub);
+      const light=lum(p.color)>150;
+      const tile=h('div',{className:'tile',onclick:()=>pass(i),style:`background:${p.color};color:${light?'#111':'#fff'}`},inner);
+      tiles.append(tile);els[i]={tile,inner,time,sub,rot:p.rot};
+    }
+    const box=h('div',{className:'reg',style:css(r)+';flex-direction:column'});
+    if(withBar&&!v)box.append(bar);
+    box.append(tiles);
+    if(withBar&&v)box.append(bar);
+    app.append(box);
+  };
+  region(g.A,a,!v);region(g.B,b,v);
+  for(const e of els){
+    const W=e.tile.clientWidth,H=e.tile.clientHeight,side=e.rot%180!==0;
+    const w=side?H:W,ht=side?W:H;
+    e.inner.style.cssText=`width:${w}px;height:${ht}px;transform:translate(-50%,-50%) rotate(${e.rot}deg)`;
+    e.time.style.fontSize=Math.min(w/4.6,ht*.42)+'px';
+  }
+  paint();
+}
+const lum=c=>{const n=parseInt(c.slice(1),16);return .299*(n>>16)+.587*(n>>8&255)+.114*(n&255)};
+function fmt(ms){
+  const neg=ms<0,s=neg?Math.floor(-ms/1000):(cfg.mode==='up'?Math.floor(ms/1000):Math.ceil(ms/1000));
+  const hh=Math.floor(s/3600),m=Math.floor(s/60)%60,ss=String(s%60).padStart(2,'0');
+  return (neg&&s>0?'−':'')+(hh?hh+':'+String(m).padStart(2,'0'):m)+':'+ss;
+}
+function paint(){
+  if(view!=='game')return;
+  els.forEach((e,i)=>{
+    const on=i===game.a;
+    e.tile.classList.toggle('on',on);
+    e.tile.classList.toggle('over',cfg.mode!=='up'&&game.t[i]<=0);
+    e.time.textContent=fmt(game.t[i]);
+    e.sub.textContent=on?(game.paused?'na ťahu (pozastavené)':'na ťahu'):'';
+  });
+  const info=document.getElementById('info');
+  if(info)info.textContent=cfg.tiles?`Kartičky: ${Math.max(0,cfg.tiles-game.turns)}`:`Ťah: ${game.turns+1}`;
+}
+function tick(){
+  const now=Date.now(),d=now-last;last=now;
+  if(!game||game.paused||view!=='game')return;
+  const i=game.a;
+  if(cfg.mode==='up')game.t[i]+=d;
+  else{
+    game.t[i]-=d;
+    if(game.t[i]<=0&&!game.beeped[i]){game.beeped[i]=true;beep(440,.6)}
+  }
+}
+let n=0;
+setInterval(()=>{tick();paint();if(++n%20===0&&game&&!game.paused)save()},100);
+
+/* ---------- zvuk a displej ---------- */
+function unlockAudio(){
+  try{audio=audio||new (window.AudioContext||window.webkitAudioContext)();audio.resume()}catch(e){}
+}
+function beep(f,len){
+  if(!cfg.sound||!audio)return;
+  const o=audio.createOscillator(),g=audio.createGain();
+  o.frequency.value=f;g.gain.value=.2;o.connect(g);g.connect(audio.destination);
+  o.start();o.stop(audio.currentTime+len);
+}
+async function wake(){try{lock=await navigator.wakeLock.request('screen')}catch(e){}}
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden){if(game&&!game.paused){tick();game.paused=true;save()}}
+  else{last=Date.now();render()}
+});
+
+/* ---------- nastavenia ---------- */
+function renderSetup(){
+  if(game&&game.t.length!==cfg.n)game=null;
+  const g=geo(),r=g.A.w*g.A.h>=g.B.w*g.B.h?g.A:g.B;
+  const old=document.querySelector('.sheet'),scroll=renderSetup.scroll||0;
+  const s=h('div',{className:'sheet',style:css(r)});
+  s.onscroll=()=>renderSetup.scroll=s.scrollTop;
+  const set=fn=>()=>{fn();save();render()};
+  const step=(label,key,by,min,max,show=x=>x)=>h('div',{className:'row'},
+    h('span',{className:'lab',textContent:label}),
+    btn('−',set(()=>cfg[key]=Math.max(min,cfg[key]-by))),
+    h('span',{className:'val',textContent:show(cfg[key])}),
+    btn('+',set(()=>cfg[key]=Math.min(max,cfg[key]+by))));
+  const opt=(text,on,fn)=>btn(text,set(fn),'opt'+(on?' sel':''));
+  s.append(h('h1',{textContent:'Hodiny pre Carcassonne'}));
+  if(game)s.append(h('div',{className:'row'},btn('← Späť do hry',()=>{view='game';render()},'pri')));
+  const start=btn(game?'Nová hra (zahodí rozohranú)':'Nová hra',()=>{
+    if(game&&Date.now()-armed>4000){armed=Date.now();start.textContent='Ťukni ešte raz pre novú hru';return}
+    unlockAudio();newGame();
+  },game?'':'pri');
+  s.append(h('div',{className:'row'},start));
+  s.append(h('h2',{textContent:'Hráči (poradie = poradie ťahov)'}),step('Počet hráčov','n',1,2,8));
+  cfg.players.slice(0,cfg.n).forEach((p,i)=>{
+    const name=h('input',{type:'text',value:p.name,maxLength:14,oninput:e=>{p.name=e.target.value;save()}});
+    const own=h('input',{type:'color',value:p.color,onchange:e=>{p.color=e.target.value;save();render()}});
+    s.append(h('div',{className:'pl'},
+      h('div',{className:'row'},name,
+        btn('▲',set(()=>{const j=(i-1+cfg.n)%cfg.n;[cfg.players[i],cfg.players[j]]=[cfg.players[j],cfg.players[i]];game=null})),
+        btn(`⟳ ${p.rot}°`,set(()=>p.rot=(p.rot+90)%360))),
+      h('div',{className:'row'},...COLORS.map((c,k)=>h('button',{type:'button',className:'sw'+(c===p.color?' sel':''),style:'background:'+c,ariaLabel:NAMES[k],onclick:set(()=>{p.color=c;if(NAMES.includes(p.name))p.name=NAMES[k]})})),own)));
+  });
+  s.append(h('h2',{textContent:'Čas (zmena režimu platí od novej hry)'}),h('div',{className:'row'},
+    opt('Zásoba na hru',cfg.mode==='bank',()=>{cfg.mode='bank';game=null}),
+    opt('Limit na ťah',cfg.mode==='turn',()=>{cfg.mode='turn';game=null}),
+    opt('Stopky',cfg.mode==='up',()=>{cfg.mode='up';game=null})));
+  if(cfg.mode==='bank')s.append(step('Minúty na hráča','minutes',1,1,180),step('Prídavok za ťah','inc',5,0,120,x=>x+' s'));
+  if(cfg.mode==='turn')s.append(step('Sekundy na ťah','turnSec',15,15,600,x=>x+' s'));
+  s.append(h('h2',{textContent:'Ostatné'}),
+    step('Počet kartičiek (0 = vypnuté)','tiles',1,0,300),
+    h('div',{className:'row'},
+      opt(cfg.sound?'Zvuk: áno':'Zvuk: nie',false,()=>cfg.sound=!cfg.sound),
+      opt(cfg.anyTap?'Ťah odovzdá ťuk na hocikoho':'Ťah odovzdá len hráč na ťahu',false,()=>cfg.anyTap=!cfg.anyTap)),
+    h('div',{className:'row'},btn('Nastaviť mŕtvy pás',()=>{view='cal';render()}),
+      document.documentElement.webkitRequestFullscreen&&btn('Celá obrazovka',()=>{try{document.documentElement.webkitRequestFullscreen()}catch(e){}})),
+    h('p',{textContent:'Počas pauzy ťuknutím na hráča určíš, kto je na ťahu.',style:'color:#aaa;font-size:15px'}));
+  app.append(s);s.scrollTop=scroll;
+}
+
+/* ---------- kalibrácia pásu ---------- */
+let dots=[];
+function renderCal(){
+  const c=h('canvas',{id:'cal'}),b=cfg.band,land=innerWidth>innerHeight;
+  const g=geo();
+  c.width=innerWidth;c.height=innerHeight;
+  const x=c.getContext('2d');
+  const dot=(px,py)=>{x.fillStyle='#4ade80';x.beginPath();x.arc(px,py,7,0,7);x.fill()};
+  const draw=e=>{e.preventDefault();const p=[e.clientX/innerWidth,e.clientY/innerHeight];dots.push(p);if(dots.length>3000)dots.shift();dot(e.clientX,e.clientY)};
+  c.onpointerdown=draw;c.onpointermove=draw;
+  const change=fn=>()=>{const d=geo().dir;b.dir=d;b.land=land;fn();save();render()};
+  const panel=h('div',{id:'calp'},
+    h('div',{textContent:'Prejdi prstom po obrazovke. Zelené stopy sú tam, kde dotyk funguje. Červený pás nastav tak, aby zakryl mŕtve miesto.',style:'margin-bottom:8px'}),
+    h('div',{className:'row'},btn(g.dir==='v'?'Pás: zvislý ┃':'Pás: vodorovný ━',change(()=>b.dir=b.dir==='v'?'h':'v')),btn('Zmazať stopy',()=>{dots=[];render()})),
+    h('div',{className:'row'},h('span',{className:'lab',textContent:'Poloha'}),
+      btn(g.dir==='v'?'◀':'▲',change(()=>b.c=Math.max(.2,b.c-.01))),
+      btn(g.dir==='v'?'▶':'▼',change(()=>b.c=Math.min(.8,b.c+.01)))),
+    h('div',{className:'row'},h('span',{className:'lab',textContent:`Šírka ≈ ${(b.w/52).toFixed(1).replace('.',',')} cm`}),
+      btn('−',change(()=>b.w=Math.max(0,b.w-13))),btn('+',change(()=>b.w=Math.min(260,b.w+13)))),
+    btn('Hotovo',()=>{b.dir=geo().dir;b.land=land;cfg.calibrated=true;view=game?'game':'setup';save();render()},'pri'));
+  app.append(c,h('div',{id:'dead',style:css(g.D)}),panel);
+  dots.forEach(([px,py])=>dot(px*innerWidth,py*innerHeight));
+}
+addEventListener('resize',render);
+render();
+</script>
+</body>
+</html>
